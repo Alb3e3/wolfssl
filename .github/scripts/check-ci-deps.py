@@ -89,14 +89,15 @@ def job_container(job: dict) -> str:
     return ""
 
 
+def job_matrix(job: dict) -> dict:
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    return matrix if isinstance(matrix, dict) else {}
+
+
 def matrix_values(job: dict, name: str) -> list:
     """Every literal value matrix.<name> can take in this job."""
-    strategy = job.get("strategy")
-    if not isinstance(strategy, dict):
-        return []
-    matrix = strategy.get("matrix")
-    if not isinstance(matrix, dict):
-        return []
+    matrix = job_matrix(job)
     out = []
     direct = matrix.get(name)
     if isinstance(direct, list):
@@ -269,19 +270,35 @@ class Checker:
                               f"for its runner (see .github/ci-deps/).")
             return []
 
+        packages = with_.get("packages")
+        matrix = job_matrix(job)
+        rows = matrix.get("include")
+        # With only include, each row is a complete job. Resolving columns
+        # independently would check combinations that never run and give the
+        # canary the first row's runner for every bundle.
+        if (set(matrix) == {"include"} and isinstance(rows, list) and rows
+                and ("${{" in str(tag_raw) or "${{" in str(packages))):
+            tags = []
+            for row in rows:
+                one = {**job, "strategy": {"matrix": {"include": [row]}}}
+                tags += self.check_inputs(where, label, one, tag_raw, packages)
+            return tags
+        return self.check_inputs(where, label, job, tag_raw, packages)
+
+    def check_inputs(self, where: str, label: str, job: dict,
+                     tag_raw: object, packages_raw: object) -> list:
         tags = resolve(tag_raw, job)
-        packages = resolve(with_.get("packages"), job)
+        packages = resolve(packages_raw, job)
         runners = resolve(job.get("runs-on"), job) or [""]
         pairs = [(runner, tag) for runner in runners for tag in tags]
         called = {(runners[0], tag) for tag in tags} if packages else set()
         if not job_container(job):
             self.check_runners(where, label, pairs, called)
         if not tags or not packages:
-            self.unchecked.append(f"{label}: {tag_raw} / "
-                                  f"{with_.get('packages')}")
+            self.unchecked.append(f"{label}: {tag_raw} / {packages_raw}")
             return tags
-        # A matrix pairs a tag with its packages entry-by-entry; checking the
-        # cross product is the conservative reading and costs nothing here.
+        # Keep the conservative cross product for independent axes and
+        # matrices that combine axes with include or exclude.
         for tag in tags:
             for pkgs in packages:
                 self.check_call(f"{label}", tag, pkgs, runners[0],

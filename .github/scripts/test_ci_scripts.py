@@ -159,6 +159,47 @@ class CheckRunners(unittest.TestCase):
         checker.check_runners("w", "j", pairs, set(called))
         return checker.errors
 
+    def check_matrix(self, matrix):
+        lists = {"ubuntu-22.04-minimal": ["a"],
+                 "ubuntu-24.04-full": ["b"]}
+        with mock.patch.object(deps, "bundle_images", dict):
+            checker = deps.Checker(lists, stream=io.StringIO())
+        job = {"strategy": {"matrix": matrix}, "runs-on": "${{ matrix.os }}"}
+        step = {"with": {"ghcr-debs-tag": "${{ matrix.tag }}",
+                         "packages": "${{ matrix.pkg }}"}}
+        checker.check_step(pathlib.Path("t.yml"), "j", job, step, 0)
+        return checker
+
+    def test_include_only(self):
+        rows = [{"os": "ubuntu-22.04", "tag": "ubuntu-22.04-minimal",
+                 "pkg": "a"},
+                {"os": "ubuntu-24.04", "tag": "ubuntu-24.04-full",
+                 "pkg": "b"}]
+        checker = self.check_matrix({"include": rows})
+        self.assertEqual(checker.errors, 0)
+        sets = deps.distinct_sets(checker)
+        for row in rows:
+            entry = sets[row["tag"]]
+            self.assertEqual(entry["runner"], row["os"])
+            self.assertEqual(entry["sets"], [row["pkg"]])
+
+        rows[1]["os"] = "ubuntu-22.04"
+        self.assertEqual(self.check_matrix({"include": rows}).errors, 1)
+        rows[1]["os"] = "ubuntu-24.04"
+        rows[1]["pkg"] = "a"
+        self.assertEqual(self.check_matrix({"include": rows}).errors, 1)
+
+    def test_independent_axes(self):
+        matrix = {"os": ["ubuntu-22.04", "ubuntu-24.04"],
+                  "tag": ["ubuntu-22.04-minimal"], "pkg": ["a"]}
+        self.assertEqual(self.check_matrix(matrix).errors, 1)
+
+    def test_dynamic_include(self):
+        matrix = {"include": "${{ fromJSON(needs.load.outputs.matrix) }}"}
+        checker = self.check_matrix(matrix)
+        self.assertEqual(checker.calls, [])
+        self.assertEqual(len(checker.unchecked), 1)
+
     def test_runner_matches_tag(self):
         full = "ubuntu-24.04-full"
         self.assertEqual(self.errors([("ubuntu-24.04", full)]), 0)
